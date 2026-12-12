@@ -1,6 +1,12 @@
 import { useEffect, useState, useCallback } from 'react'
 import { Loader2, CheckCircle2, AlertCircle, X } from 'lucide-react'
 import { supabase } from './lib/supabase'
+import {
+  getActiveSession,
+  signOutUser,
+  getStoredGuestSenderEmail,
+  saveStoredGuestSenderEmail,
+} from './lib/authService'
 import AuthView from './components/AuthView'
 import Navbar from './components/Navbar'
 import OutreachGoalPanel from './components/OutreachGoalPanel'
@@ -17,6 +23,9 @@ export default function App() {
   const [session, setSession] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [activeTab, setActiveTab] = useState('workspace')
+
+  // Guest user's real sender / reply-to email
+  const [guestSenderEmail, setGuestSenderEmailState] = useState('')
 
   // Left panel state
   const [recipientEmail, setRecipientEmail] = useState('')
@@ -51,19 +60,31 @@ export default function App() {
     [dismissToast]
   )
 
+  const applySession = useCallback((nextSession) => {
+    setSession(nextSession)
+    if (nextSession?.user?.isGuest) {
+      setGuestSenderEmailState(getStoredGuestSenderEmail(nextSession.user.email))
+    } else {
+      setGuestSenderEmailState('')
+    }
+  }, [])
+
+  const setGuestSenderEmail = useCallback(
+    (emailValue) => {
+      setGuestSenderEmailState(emailValue)
+      if (session?.user?.isGuest) {
+        saveStoredGuestSenderEmail(session.user.email, emailValue)
+      }
+    },
+    [session]
+  )
+
   useEffect(() => {
     let mounted = true
 
-    supabase.auth.getSession().then(({ data, error }) => {
+    getActiveSession().then(({ session: activeSession }) => {
       if (!mounted) return
-      if (error) {
-        addToast({
-          type: 'error',
-          title: 'Session error',
-          message: error.message,
-        })
-      }
-      setSession(data?.session ?? null)
+      applySession(activeSession)
       setAuthLoading(false)
     })
 
@@ -71,7 +92,9 @@ export default function App() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!mounted) return
-      setSession(nextSession)
+      if (nextSession) {
+        applySession(nextSession)
+      }
       setAuthLoading(false)
     })
 
@@ -79,18 +102,12 @@ export default function App() {
       mounted = false
       subscription.unsubscribe()
     }
-  }, [addToast])
+  }, [applySession])
 
   const handleSignOut = async () => {
-    const { error } = await supabase.auth.signOut()
-    if (error) {
-      addToast({
-        type: 'error',
-        title: 'Sign out failed',
-        message: error.message,
-      })
-      return
-    }
+    await signOutUser()
+    setSession(null)
+    setGuestSenderEmailState('')
     setActiveRun(null)
     setBanner(null)
     setActiveTab('workspace')
@@ -115,6 +132,7 @@ export default function App() {
     try {
       const createdRun = await runPlanAndDraftAgent({
         user: session.user,
+        senderEmailOverride: session.user.isGuest ? guestSenderEmail : undefined,
         recipientEmail,
         goal,
         tone,
@@ -158,6 +176,7 @@ export default function App() {
       const { updatedRun, messageId } = await approveAndSendEmail({
         run: activeRun,
         user: session.user,
+        senderEmailOverride: session.user.isGuest ? guestSenderEmail : undefined,
         recipientEmail: draftRecipient,
         subject: draftSubject,
         body: draftBody,
@@ -168,7 +187,7 @@ export default function App() {
 
       const confirmationMsg = messageId
         ? `Email sent to ${draftRecipient.trim()} (Brevo ID: ${messageId}).`
-        : `Email sent to ${draftRecipient.trim()} and logged to Supabase.`
+        : `Email sent to ${draftRecipient.trim()} and logged.`
 
       setBanner({
         type: 'success',
@@ -249,6 +268,9 @@ export default function App() {
     setRecipientEmail(run?.draft_payload?.recipientEmail || '')
     setGoal(run?.goal || '')
     setTone(run?.draft_payload?.tone || 'Semi-Formal')
+    if (session?.user?.isGuest && run?.sender_email) {
+      setGuestSenderEmail(run.sender_email)
+    }
     setActiveTab('workspace')
   }
 
@@ -264,7 +286,7 @@ export default function App() {
   if (!session) {
     return (
       <>
-        <AuthView addToast={addToast} />
+        <AuthView addToast={addToast} onAuthenticated={applySession} />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
     )
@@ -277,6 +299,7 @@ export default function App() {
 
       <Navbar
         user={session.user}
+        guestSenderEmail={guestSenderEmail}
         activeTab={activeTab}
         onTabChange={setActiveTab}
         onSignOut={handleSignOut}
@@ -315,6 +338,9 @@ export default function App() {
             <div className="lg:col-span-5">
               <OutreachGoalPanel
                 userEmail={session.user.email}
+                isGuest={Boolean(session.user.isGuest)}
+                guestSenderEmail={guestSenderEmail}
+                setGuestSenderEmail={setGuestSenderEmail}
                 recipientEmail={recipientEmail}
                 setRecipientEmail={setRecipientEmail}
                 goal={goal}
@@ -329,6 +355,9 @@ export default function App() {
             <div className="lg:col-span-7">
               <ExecutionPanel
                 userEmail={session.user.email}
+                isGuest={Boolean(session.user.isGuest)}
+                guestSenderEmail={guestSenderEmail}
+                setGuestSenderEmail={setGuestSenderEmail}
                 activeRun={activeRun}
                 draftRecipient={draftRecipient}
                 setDraftRecipient={setDraftRecipient}

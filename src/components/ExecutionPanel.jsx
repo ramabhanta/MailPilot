@@ -49,6 +49,9 @@ const RUN_STATUS_PILL = {
 
 export default function ExecutionPanel({
   userEmail,
+  isGuest,
+  guestSenderEmail,
+  setGuestSenderEmail,
   activeRun,
   draftRecipient,
   setDraftRecipient,
@@ -86,6 +89,7 @@ export default function ExecutionPanel({
   const riskLevel = activeRun.draft_payload?.riskLevel || 'HIGH'
   const isAwaitingApproval = activeRun.status === 'awaiting_approval'
   const isBusy = isSending || isRejecting
+  const effectiveReplyTo = isGuest ? guestSenderEmail : userEmail
 
   return (
     <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 backdrop-blur-xl shadow-xl p-5 sm:p-6 flex flex-col gap-5">
@@ -204,6 +208,22 @@ export default function ExecutionPanel({
           </div>
 
           <div className="space-y-3">
+            {isGuest && isAwaitingApproval && (
+              <div>
+                <label className="block text-[11px] font-medium text-amber-300 mb-1">
+                  Your Email (Guest Reply-To &amp; Attribution)
+                </label>
+                <input
+                  type="email"
+                  disabled={isBusy}
+                  value={guestSenderEmail}
+                  onChange={(e) => setGuestSenderEmail(e.target.value)}
+                  placeholder="your.email@gmail.com"
+                  className="w-full rounded-lg border border-amber-500/35 bg-slate-900/90 px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20 disabled:opacity-75"
+                />
+              </div>
+            )}
+
             <div>
               <label className="block text-[11px] font-medium text-slate-400 mb-1">
                 Recipient
@@ -243,15 +263,16 @@ export default function ExecutionPanel({
               />
             </div>
 
-            {userEmail && (
+            {effectiveReplyTo && (
               <div className="rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 text-[11px] text-slate-400 space-y-0.5">
                 <div>
                   <span className="text-slate-300 font-medium">Reply-To:</span>{' '}
-                  <span className="font-mono text-indigo-300">{userEmail}</span>
+                  <span className="font-mono text-indigo-300">{effectiveReplyTo}</span>
                 </div>
                 <div className="opacity-85">
                   Footer added on send: &ldquo;Sent via MailPilot on behalf of{' '}
-                  {userEmail}. Replies to this email will go directly to {userEmail}.&rdquo;
+                  {effectiveReplyTo}. Replies to this email will go directly to{' '}
+                  {effectiveReplyTo}.&rdquo;
                 </div>
               </div>
             )}

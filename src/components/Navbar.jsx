@@ -1,6 +1,18 @@
 import { Send, Bot, History, LogOut, UserCheck } from 'lucide-react'
 
-export default function Navbar({ user, activeTab, onTabChange, onSignOut }) {
+export default function Navbar({
+  user,
+  guestSenderEmail,
+  activeTab,
+  onTabChange,
+  onSignOut,
+}) {
+  const displayEmail = user?.isGuest
+    ? guestSenderEmail
+      ? `${user.email} (${guestSenderEmail})`
+      : user.email
+    : user.email
+
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/85 backdrop-blur-xl">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
@@ -55,8 +67,13 @@ export default function Navbar({ user, activeTab, onTabChange, onSignOut }) {
         {/* User Info & Sign Out */}
         <div className="flex items-center gap-2.5">
           <div className="hidden md:flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300">
-            <UserCheck className="h-3.5 w-3.5 text-emerald-400" />
-            <span className="max-w-[200px] truncate">{user.email}</span>
+            <UserCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+            {user?.isGuest && (
+              <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+                Guest
+              </span>
+            )}
+            <span className="max-w-[220px] truncate">{displayEmail}</span>
           </div>
           <button
             type="button"

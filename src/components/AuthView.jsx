@@ -7,10 +7,16 @@ import {
   ShieldCheck,
   Loader2,
   User,
+  Users,
 } from 'lucide-react'
-import { supabase } from '../lib/supabase'
+import {
+  GUEST_IDS,
+  GUEST_PASSWORD,
+  signInUser,
+  signUpUser,
+} from '../lib/authService'
 
-export default function AuthView({ addToast }) {
+export default function AuthView({ addToast, onAuthenticated }) {
   const [passwordMode, setPasswordMode] = useState('signin') // 'signin' | 'signup'
 
   const [email, setEmail] = useState('')
@@ -19,11 +25,9 @@ export default function AuthView({ addToast }) {
 
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
-  const [infoMsg, setInfoMsg] = useState('')
 
   const resetMessages = () => {
     setErrorMsg('')
-    setInfoMsg('')
   }
 
   const handlePasswordSubmit = async (e) => {
@@ -31,51 +35,39 @@ export default function AuthView({ addToast }) {
     resetMessages()
 
     if (!email.trim() || !password) {
-      setErrorMsg('Please enter both your email and password.')
+      setErrorMsg('Please enter both your email (or Guest1–Guest10) and password.')
       return
     }
 
     setLoading(true)
     try {
       if (passwordMode === 'signin') {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
+        const { session } = await signInUser({
+          identifier: email,
           password,
         })
-        if (error) throw error
+        onAuthenticated(session)
         addToast({
           type: 'success',
-          title: 'Signed in to MailPilot',
-          message: `Welcome back, ${email.trim()}`,
+          title: session.user.isGuest
+            ? `Signed in as ${session.user.email}`
+            : 'Signed in to MailPilot',
+          message: session.user.isGuest
+            ? 'Guest mode active — enter your email in the workspace to send.'
+            : `Welcome back, ${session.user.email}`,
         })
       } else {
-        const { data, error } = await supabase.auth.signUp({
-          email: email.trim(),
+        const { session } = await signUpUser({
+          email,
           password,
-          options: {
-            data: {
-              full_name: fullName.trim() || undefined,
-            },
-          },
+          fullName,
         })
-        if (error) throw error
-
-        if (data?.session) {
-          addToast({
-            type: 'success',
-            title: 'Account created',
-            message: 'You are now signed in to MailPilot.',
-          })
-        } else {
-          setInfoMsg(
-            'Account created! Please check your email inbox to confirm your address before signing in.'
-          )
-          addToast({
-            type: 'info',
-            title: 'Confirmation required',
-            message: 'Check your email to confirm your new account.',
-          })
-        }
+        onAuthenticated(session)
+        addToast({
+          type: 'success',
+          title: 'Account created',
+          message: `Signed in as ${session.user.email}`,
+        })
       }
     } catch (err) {
       setErrorMsg(err.message || 'Authentication failed.')
@@ -84,6 +76,31 @@ export default function AuthView({ addToast }) {
         title: 'Authentication error',
         message: err.message,
       })
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleQuickGuestLogin = async (guestId) => {
+    resetMessages()
+    setPasswordMode('signin')
+    setEmail(guestId)
+    setPassword(GUEST_PASSWORD)
+    setLoading(true)
+
+    try {
+      const { session } = await signInUser({
+        identifier: guestId,
+        password: GUEST_PASSWORD,
+      })
+      onAuthenticated(session)
+      addToast({
+        type: 'success',
+        title: `Signed in as ${guestId}`,
+        message: 'Enter your email address in the workspace so replies reach you.',
+      })
+    } catch (err) {
+      setErrorMsg(err.message || 'Guest login failed.')
     } finally {
       setLoading(false)
     }
@@ -154,12 +171,6 @@ export default function AuthView({ addToast }) {
             </div>
           )}
 
-          {infoMsg && (
-            <div className="mb-4 rounded-xl border border-indigo-500/40 bg-indigo-950/50 px-3.5 py-2.5 text-xs text-indigo-200">
-              {infoMsg}
-            </div>
-          )}
-
           <form onSubmit={handlePasswordSubmit} className="space-y-4">
             {passwordMode === 'signup' && (
               <div>
@@ -181,16 +192,23 @@ export default function AuthView({ addToast }) {
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Email Address
+                {passwordMode === 'signin'
+                  ? 'Email Address or Guest ID'
+                  : 'Email Address'}
               </label>
               <div className="relative">
                 <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
                 <input
-                  type="email"
+                  type={passwordMode === 'signin' ? 'text' : 'email'}
                   required
+                  autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@company.com"
+                  placeholder={
+                    passwordMode === 'signin'
+                      ? 'you@company.com or Guest1'
+                      : 'you@company.com'
+                  }
                   className="w-full rounded-xl border border-slate-800 bg-slate-950/80 pl-9 pr-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 />
               </div>
@@ -206,6 +224,9 @@ export default function AuthView({ addToast }) {
                   type="password"
                   required
                   minLength={6}
+                  autoComplete={
+                    passwordMode === 'signin' ? 'current-password' : 'new-password'
+                  }
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
@@ -223,7 +244,7 @@ export default function AuthView({ addToast }) {
               {passwordMode === 'signin' ? 'Sign In' : 'Create Account'}
             </button>
 
-            <div className="pt-2 text-center text-xs text-slate-400">
+            <div className="pt-1 text-center text-xs text-slate-400">
               {passwordMode === 'signin' ? (
                 <>
                   Don&apos;t have an account?{' '}
@@ -255,6 +276,32 @@ export default function AuthView({ addToast }) {
               )}
             </div>
           </form>
+
+          {/* Guest Accounts Quick Login */}
+          <div className="mt-5 pt-4 border-t border-slate-800/80">
+            <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2.5">
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
+                <Users className="h-3.5 w-3.5 text-indigo-400" />
+                Guest Accounts (1–10)
+              </span>
+              <span className="font-mono text-[10px] text-slate-500">
+                Password: {GUEST_PASSWORD}
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {GUEST_IDS.map((guestId) => (
+                <button
+                  key={guestId}
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleQuickGuestLogin(guestId)}
+                  className="rounded-lg border border-slate-800 bg-slate-950/80 hover:border-indigo-500/50 hover:bg-indigo-500/15 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white transition-all disabled:opacity-60"
+                >
+                  {guestId}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         <p className="mt-5 text-center text-[11px] text-slate-500 flex items-center justify-center gap-1.5">

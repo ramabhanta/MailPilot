@@ -6,6 +6,7 @@ import {
   Loader2,
   ShieldAlert,
   UserCheck,
+  AtSign,
 } from 'lucide-react'
 
 const TONES = [
@@ -28,6 +29,9 @@ const TONES = [
 
 export default function OutreachGoalPanel({
   userEmail,
+  isGuest,
+  guestSenderEmail,
+  setGuestSenderEmail,
   recipientEmail,
   setRecipientEmail,
   goal,
@@ -37,8 +41,10 @@ export default function OutreachGoalPanel({
   isPlanning,
   onPlanAndDraft,
 }) {
+  const effectiveSenderEmail = isGuest ? guestSenderEmail : userEmail
   const isSelfTest =
-    recipientEmail.trim().toLowerCase() === (userEmail || '').trim().toLowerCase() &&
+    Boolean(effectiveSenderEmail?.trim()) &&
+    recipientEmail.trim().toLowerCase() === effectiveSenderEmail.trim().toLowerCase() &&
     recipientEmail.trim().length > 0
 
   const handleSubmit = (e) => {
@@ -66,6 +72,41 @@ export default function OutreachGoalPanel({
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
+        {/* Guest Sender Email Prompt */}
+        {isGuest && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="guest-sender-email"
+                className="block text-xs font-medium text-amber-200"
+              >
+                Your Email Address (Reply-To &amp; Sender)
+              </label>
+              <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                {userEmail}
+              </span>
+            </div>
+            <div className="relative">
+              <AtSign className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-amber-400/70" />
+              <input
+                id="guest-sender-email"
+                type="email"
+                required
+                disabled={isPlanning}
+                value={guestSenderEmail}
+                onChange={(e) => setGuestSenderEmail(e.target.value)}
+                placeholder="your.email@gmail.com"
+                className="w-full rounded-xl border border-amber-500/30 bg-slate-950/90 pl-10 pr-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20 disabled:opacity-60"
+              />
+            </div>
+            <p className="text-[11px] text-amber-200/80 leading-snug">
+              Logged in as <span className="font-semibold">{userEmail}</span>. Enter
+              your real email so sent messages show your address and replies go
+              directly to your inbox.
+            </p>
+          </div>
+        )}
+
         {/* Recipient Email */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
@@ -75,13 +116,15 @@ export default function OutreachGoalPanel({
             >
               Recipient Email
             </label>
-            <button
-              type="button"
-              onClick={() => setRecipientEmail(userEmail || '')}
-              className="text-[11px] font-medium text-indigo-400 hover:text-indigo-300 transition-colors"
-            >
-              Use my email (Self-Test)
-            </button>
+            {effectiveSenderEmail?.trim() && (
+              <button
+                type="button"
+                onClick={() => setRecipientEmail(effectiveSenderEmail.trim())}
+                className="text-[11px] font-medium text-indigo-400 hover:text-indigo-300 transition-colors"
+              >
+                Use my email (Self-Test)
+              </button>
+            )}
           </div>
           <div className="relative">
             <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
@@ -129,7 +172,7 @@ export default function OutreachGoalPanel({
             disabled={isPlanning}
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
-            placeholder="e.g., Introduce our AI workflow automation platform to the VP of Engineering and propose a 15-minute discovery call next Tuesday."
+            placeholder="e.g., Request 3 days of leave for my brother's wedding, or propose a 15-minute product demo next Tuesday."
             className="w-full rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60 resize-y"
           />
         </div>

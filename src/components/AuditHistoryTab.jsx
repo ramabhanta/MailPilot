@@ -10,7 +10,8 @@ import {
   ArrowUpRight,
   AlertCircle,
 } from 'lucide-react'
-import { supabase } from '../lib/supabase'
+import { supabase, isSupabaseConfigured } from '../lib/supabase'
+import { getLocalAgentRuns, getLocalEmailLogs } from '../services/agentWorkflow'
 
 const STATUS_PILLS = {
   awaiting_approval: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
@@ -32,6 +33,16 @@ export default function AuditHistoryTab({ user, onOpenRunInWorkspace, addToast }
   const fetchHistory = useCallback(async () => {
     setLoading(true)
     setErrorMsg('')
+    const localRuns = getLocalAgentRuns(user.id)
+    const localLogs = getLocalEmailLogs(user.id)
+
+    if (user?.isLocalOnly || !isSupabaseConfigured) {
+      setAgentRuns(localRuns)
+      setEmailLogs(localLogs)
+      setLoading(false)
+      return
+    }
+
     try {
       const [runsRes, logsRes] = await Promise.all([
         supabase
@@ -51,19 +62,24 @@ export default function AuditHistoryTab({ user, onOpenRunInWorkspace, addToast }
       if (runsRes.error) throw runsRes.error
       if (logsRes.error) throw logsRes.error
 
-      setAgentRuns(runsRes.data || [])
-      setEmailLogs(logsRes.data || [])
+      setAgentRuns(runsRes.data?.length ? runsRes.data : localRuns)
+      setEmailLogs(logsRes.data?.length ? logsRes.data : localLogs)
     } catch (err) {
-      setErrorMsg(err.message || 'Failed to load audit history.')
-      addToast({
-        type: 'error',
-        title: 'Audit History Error',
-        message: err.message,
-      })
+      if (localRuns.length || localLogs.length) {
+        setAgentRuns(localRuns)
+        setEmailLogs(localLogs)
+      } else {
+        setErrorMsg(err.message || 'Failed to load audit history.')
+        addToast({
+          type: 'error',
+          title: 'Audit History Error',
+          message: err.message,
+        })
+      }
     } finally {
       setLoading(false)
     }
-  }, [user.id, addToast])
+  }, [user.id, user?.isLocalOnly, addToast])
 
   useEffect(() => {
     fetchHistory()

@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabase'
+import { supabase, isSupabaseConfigured } from '../lib/supabase'
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -795,8 +795,57 @@ async function callGeminiWithFallback({ geminiKey, systemPrompt }) {
   throw fallbackErr
 }
 
+const LOCAL_RUNS_KEY = 'mailpilot_local_agent_runs_v1'
+const LOCAL_LOGS_KEY = 'mailpilot_local_email_logs_v1'
+
+function readLocalList(key) {
+  try {
+    const raw = localStorage.getItem(key)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function writeLocalList(key, items) {
+  try {
+    localStorage.setItem(key, JSON.stringify(items.slice(0, 100)))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function upsertLocalAgentRun(run) {
+  if (!run?.id) return
+  const list = readLocalList(LOCAL_RUNS_KEY)
+  const idx = list.findIndex((item) => item.id === run.id)
+  if (idx >= 0) {
+    list[idx] = run
+  } else {
+    list.unshift(run)
+  }
+  writeLocalList(LOCAL_RUNS_KEY, list)
+}
+
+function appendLocalEmailLog(log) {
+  if (!log) return
+  const list = readLocalList(LOCAL_LOGS_KEY)
+  list.unshift(log)
+  writeLocalList(LOCAL_LOGS_KEY, list)
+}
+
+export function getLocalAgentRuns(userId) {
+  return readLocalList(LOCAL_RUNS_KEY).filter((r) => r.user_id === userId)
+}
+
+export function getLocalEmailLogs(userId) {
+  return readLocalList(LOCAL_LOGS_KEY).filter((l) => l.user_id === userId)
+}
+
 export async function runPlanAndDraftAgent({
   user,
+  senderEmailOverride,
   recipientEmail,
   goal,
   tone,
@@ -804,8 +853,16 @@ export async function runPlanAndDraftAgent({
 }) {
   const geminiKey = import.meta.env.VITE_GEMINI_API_KEY
 
-  const senderEmail = user.email
-  const senderName = deriveSenderName(user)
+  const senderEmail = (senderEmailOverride || user.email || '').trim()
+  if (user?.isGuest && !EMAIL_REGEX.test(senderEmail)) {
+    throw new Error(
+      `Logged in as ${user.email}. Please enter your real email address so replies go directly to your inbox.`
+    )
+  }
+
+  const senderName = user?.isGuest
+    ? `${user.email} (${senderEmail})`
+    : deriveSenderName(user)
   const cleanRecipient = recipientEmail.trim()
   const cleanGoal = goal.trim()
 
@@ -1078,6 +1135,31 @@ Return strictly valid JSON with this exact schema:
 
   const traceForInsert = [...trace, prePersistTraceEntry, gateTraceEntry]
 
+  if (user?.isLocalOnly || !isSupabaseConfigured) {
+    const t3Duration = Math.max(1, Math.round(performance.now() - t3Start))
+    prePersistTraceEntry.durationMs = t3Duration
+    prePersistTraceEntry.outputs = {
+      checkpointStatus: 'awaiting_approval (local session)',
+      storage: 'localStorage',
+    }
+    const localRun = {
+      id: `local-run-${Date.now()}`,
+      isLocalFallbackRun: true,
+      user_id: user.id,
+      sender_name: senderName,
+      sender_email: senderEmail,
+      goal: cleanGoal,
+      status: 'awaiting_approval',
+      plan,
+      trace: [...trace, prePersistTraceEntry, gateTraceEntry],
+      draft_payload: draftPayload,
+      created_at: new Date().toISOString(),
+    }
+    upsertLocalAgentRun(localRun)
+    emit('awaiting_approval', draftPayload)
+    return localRun
+  }
+
   try {
     const { data: insertedRun, error: insertError } = await supabase
       .from('agent_runs')
@@ -1116,10 +1198,11 @@ Return strictly valid JSON with this exact schema:
       trace: [...trace, prePersistTraceEntry, gateTraceEntry],
     }
 
+    upsertLocalAgentRun(finalRun)
     emit('awaiting_approval', draftPayload)
     return finalRun
   } catch (err) {
-    // Gracefully continue with an in-memory run so the user can still review & send via Brevo
+    // Gracefully continue with an in-memory/local run so the user can still review & send via Brevo
     const t3Duration = Math.max(1, Math.round(performance.now() - t3Start))
     prePersistTraceEntry.durationMs = t3Duration
     prePersistTraceEntry.status = 'error'
@@ -1129,7 +1212,7 @@ Return strictly valid JSON with this exact schema:
     }
 
     const localRun = {
-      id: null,
+      id: `local-run-${Date.now()}`,
       isLocalFallbackRun: true,
       user_id: user.id,
       sender_name: senderName,
@@ -1142,6 +1225,7 @@ Return strictly valid JSON with this exact schema:
       created_at: new Date().toISOString(),
     }
 
+    upsertLocalAgentRun(localRun)
     emit('awaiting_approval', draftPayload)
     return localRun
   }
@@ -1159,6 +1243,7 @@ function appendOnBehalfFooter(body, userEmail) {
 export async function approveAndSendEmail({
   run,
   user,
+  senderEmailOverride,
   recipientEmail,
   subject,
   body,
@@ -1175,21 +1260,39 @@ export async function approveAndSendEmail({
   const cleanSubject = subject.trim()
   const cleanBody = body.trim()
 
-  const riskResult = classifyRisk(cleanRecipient, user.email)
+  const loggedInEmail = (
+    senderEmailOverride ||
+    run.sender_email ||
+    user?.email ||
+    ''
+  ).trim()
+
+  if (!EMAIL_REGEX.test(loggedInEmail)) {
+    throw new Error(
+      user?.isGuest
+        ? `Logged in as ${user.email}. Please enter your valid email address for Reply-To before sending.`
+        : 'Sender email address is invalid.'
+    )
+  }
+
+  const riskResult = classifyRisk(cleanRecipient, loggedInEmail)
   if (!cleanSubject || !cleanBody) {
     throw new Error('Subject and email body cannot be empty.')
   }
 
-  const loggedInEmail = (user?.email || run.sender_email || brevoSenderEmail).trim()
   const metaName = (
     user?.user_metadata?.full_name ||
     user?.user_metadata?.name ||
     ''
   ).trim()
-  const senderDisplayName = metaName
+  const senderDisplayName = user?.isGuest
+    ? `${user.email} (${loggedInEmail})`
+    : metaName
     ? `${metaName} (${loggedInEmail})`
     : loggedInEmail
-  const senderName = run.sender_name || deriveSenderName(user)
+  const senderName = user?.isGuest
+    ? `${user.email} (${loggedInEmail})`
+    : run.sender_name || deriveSenderName(user)
   const senderEmail = loggedInEmail
   const textContentWithFooter = appendOnBehalfFooter(cleanBody, loggedInEmail)
 
@@ -1285,7 +1388,29 @@ export async function approveAndSendEmail({
       },
     ]
 
-    if (run.id) {
+    const failedLog = {
+      id: `local-log-${Date.now()}`,
+      user_id: user.id,
+      run_id: run.id || null,
+      sender_name: senderName,
+      sender_email: senderEmail,
+      recipient_email: cleanRecipient,
+      subject: cleanSubject,
+      body: textContentWithFooter,
+      status: 'failed',
+      provider_message_id: null,
+      risk_level: riskResult.riskLevel,
+      created_at: new Date().toISOString(),
+    }
+    appendLocalEmailLog(failedLog)
+    upsertLocalAgentRun({
+      ...run,
+      trace: failedTrace,
+      draft_payload: updatedDraftPayload,
+      updated_at: new Date().toISOString(),
+    })
+
+    if (run.id && !user?.isLocalOnly && !run.isLocalFallbackRun && isSupabaseConfigured) {
       await supabase
         .from('email_logs')
         .insert({
@@ -1343,60 +1468,94 @@ export async function approveAndSendEmail({
     },
   }
 
-  // Insert audit record into email_logs (best-effort if DB table isn't provisioned)
+  // Insert audit record into email_logs (local fallback when local-only or DB unreachable)
   const logStart = performance.now()
-  let emailLog = null
+  let emailLog = {
+    id: `local-log-${Date.now()}`,
+    user_id: user.id,
+    run_id: run.id || null,
+    sender_name: senderName,
+    sender_email: senderEmail,
+    recipient_email: cleanRecipient,
+    subject: cleanSubject,
+    body: textContentWithFooter,
+    status: 'sent',
+    provider_message_id: messageId,
+    risk_level: riskResult.riskLevel,
+    created_at: new Date().toISOString(),
+  }
   let logTraceEntry
-  try {
-    const { data: insertedLog, error: logError } = await supabase
-      .from('email_logs')
-      .insert({
-        user_id: user.id,
-        run_id: run.id || null,
-        sender_name: senderName,
-        sender_email: senderEmail,
-        recipient_email: cleanRecipient,
-        subject: cleanSubject,
-        body: textContentWithFooter,
-        status: 'sent',
-        provider_message_id: messageId,
-        risk_level: riskResult.riskLevel,
-      })
-      .select()
-      .single()
 
-    if (logError) throw new Error(logError.message)
-    emailLog = insertedLog
+  if (user?.isLocalOnly || run.isLocalFallbackRun || !isSupabaseConfigured) {
+    appendLocalEmailLog(emailLog)
     logTraceEntry = {
       id: `trace-${Date.now()}-6`,
       step: 5,
-      tool: 'supabase_insert_email_log',
+      tool: 'local_insert_email_log',
       status: 'success',
-      durationMs: Math.max(1, Math.round(performance.now() - logStart)),
+      durationMs: 1,
       timestamp: new Date().toISOString(),
-      inputs: {
-        table: 'email_logs',
-        runId: run.id || null,
-        recipientEmail: cleanRecipient,
-      },
+      inputs: { storage: 'localStorage', recipientEmail: cleanRecipient },
       outputs: {
         emailLogId: emailLog.id,
         status: 'sent',
         providerMessageId: messageId,
       },
     }
-  } catch (logErr) {
-    logTraceEntry = {
-      id: `trace-${Date.now()}-6`,
-      step: 5,
-      tool: 'supabase_insert_email_log',
-      status: 'error',
-      durationMs: Math.max(1, Math.round(performance.now() - logStart)),
-      timestamp: new Date().toISOString(),
-      inputs: { table: 'email_logs', recipientEmail: cleanRecipient },
-      outputs: {
-        warning: `Email delivered via Brevo, but Supabase audit log failed: ${logErr.message}`,
-      },
+  } else {
+    try {
+      const { data: insertedLog, error: logError } = await supabase
+        .from('email_logs')
+        .insert({
+          user_id: user.id,
+          run_id: run.id || null,
+          sender_name: senderName,
+          sender_email: senderEmail,
+          recipient_email: cleanRecipient,
+          subject: cleanSubject,
+          body: textContentWithFooter,
+          status: 'sent',
+          provider_message_id: messageId,
+          risk_level: riskResult.riskLevel,
+        })
+        .select()
+        .single()
+
+      if (logError) throw new Error(logError.message)
+      emailLog = insertedLog
+      appendLocalEmailLog(emailLog)
+      logTraceEntry = {
+        id: `trace-${Date.now()}-6`,
+        step: 5,
+        tool: 'supabase_insert_email_log',
+        status: 'success',
+        durationMs: Math.max(1, Math.round(performance.now() - logStart)),
+        timestamp: new Date().toISOString(),
+        inputs: {
+          table: 'email_logs',
+          runId: run.id || null,
+          recipientEmail: cleanRecipient,
+        },
+        outputs: {
+          emailLogId: emailLog.id,
+          status: 'sent',
+          providerMessageId: messageId,
+        },
+      }
+    } catch (logErr) {
+      appendLocalEmailLog(emailLog)
+      logTraceEntry = {
+        id: `trace-${Date.now()}-6`,
+        step: 5,
+        tool: 'supabase_insert_email_log',
+        status: 'error',
+        durationMs: Math.max(1, Math.round(performance.now() - logStart)),
+        timestamp: new Date().toISOString(),
+        inputs: { table: 'email_logs', recipientEmail: cleanRecipient },
+        outputs: {
+          warning: `Email delivered via Brevo, saved locally because Supabase log failed: ${logErr.message}`,
+        },
+      }
     }
   }
 
@@ -1405,7 +1564,7 @@ export async function approveAndSendEmail({
   )
   const completedTrace = [...existingTrace, brevoTraceEntry, logTraceEntry]
 
-  if (run.id) {
+  if (run.id && !user?.isLocalOnly && !run.isLocalFallbackRun && isSupabaseConfigured) {
     const { data: updatedRun, error: updateError } = await supabase
       .from('agent_runs')
       .update({
@@ -1420,12 +1579,15 @@ export async function approveAndSendEmail({
       .single()
 
     if (!updateError && updatedRun) {
+      upsertLocalAgentRun(updatedRun)
       return { updatedRun, emailLog, messageId }
     }
   }
 
   const fallbackCompletedRun = {
     ...run,
+    sender_name: senderName,
+    sender_email: senderEmail,
     status: 'completed',
     plan: completedPlan,
     trace: completedTrace,
@@ -1433,6 +1595,7 @@ export async function approveAndSendEmail({
     updated_at: new Date().toISOString(),
   }
 
+  upsertLocalAgentRun(fallbackCompletedRun)
   return { updatedRun: fallbackCompletedRun, emailLog, messageId }
 }
 
@@ -1459,7 +1622,7 @@ export async function rejectAgentDraft({ run, user, draftPayload }) {
       )
     : []
 
-  if (run.id) {
+  if (run.id && !user?.isLocalOnly && !run.isLocalFallbackRun && isSupabaseConfigured) {
     const { data: updatedRun, error } = await supabase
       .from('agent_runs')
       .update({
@@ -1474,11 +1637,12 @@ export async function rejectAgentDraft({ run, user, draftPayload }) {
       .single()
 
     if (!error && updatedRun) {
+      upsertLocalAgentRun(updatedRun)
       return updatedRun
     }
   }
 
-  return {
+  const localRejectedRun = {
     ...run,
     status: 'rejected',
     plan: rejectedPlan,
@@ -1486,4 +1650,6 @@ export async function rejectAgentDraft({ run, user, draftPayload }) {
     draft_payload: draftPayload || run.draft_payload,
     updated_at: new Date().toISOString(),
   }
+  upsertLocalAgentRun(localRejectedRun)
+  return localRejectedRun
 }
